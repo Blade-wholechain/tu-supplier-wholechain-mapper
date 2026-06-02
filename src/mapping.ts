@@ -1,6 +1,6 @@
 import ExcelJS from "exceljs";
 
-export const OUTPUT_FILE_NAME = "TU Supplier to Wholechain generated.xlsx";
+export const OUTPUT_FILE_NAME = "Wholechain_events.xlsx";
 export const OUTPUT_SHEET_NAME = "TU Supplier to Wholechain event";
 
 export const OUTPUT_COLUMNS = [

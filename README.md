@@ -9,7 +9,7 @@ The browser app preserves the transformation logic from `Tu_supplier_mapping.py`
 - Creates the five Wholechain event stages in stage-major order.
 - Reuses event IDs for paired ship/receive movements.
 - Skips incomplete stages instead of inventing missing dates.
-- Writes a workbook named `TU Supplier to Wholechain generated.xlsx` with the sheet `TU Supplier to Wholechain event`.
+- Writes a workbook named `Wholechain_events.xlsx` with the sheet `TU Supplier to Wholechain event`.
 
 ## Run Locally
 

@@ -69,7 +69,7 @@ export default function App() {
     <main className="app-shell">
       <section className="hero-card">
         <div className="eyebrow">Wholechain Tools</div>
-        <h1>TU Supplier Sheet Mapper</h1>
+        <h1>Supplier sheet mapper</h1>
         <p>
           Convert the big supplier sheet into the Wholechain event workbook using the same
           mapping logic as the original Python script.
