@@ -1,7 +1,16 @@
 import ExcelJS from "exceljs";
 
 export const OUTPUT_FILE_NAME = "Wholechain_events.xlsx";
+export const OUTPUT_CSV_FILE_NAME = "Wholechain_events.csv";
 export const OUTPUT_SHEET_NAME = "TU Supplier to Wholechain event";
+
+export type OutputFormat = "xlsx" | "csv";
+export type ConsigneeCode = "TU" | "TUM";
+
+export const CONSIGNEE_SHIP_TO: Record<ConsigneeCode, string> = {
+  TU: "TU (101)",
+  TUM: "TUM (102)",
+};
 
 export const OUTPUT_COLUMNS = [
   "SupplyChainStep",
@@ -13,21 +22,38 @@ export const OUTPUT_COLUMNS = [
   "ProductInstance-LotSerial",
   "ProductInstance-ProductId",
   "ProductInstance-Quantity",
+  "ProductInstance-Type",
   "PurchaseOrder",
   "Location-Id",
   "ShipFromLocation-Id",
   "ShipToLocation-Id",
 ] as const;
 
-const SPECIES_QUANTITY_COLUMNS: Record<string, string> = {
-  QDID_skipjack: "Skipjack",
-  QDID_Yellowfin: "Yellowfin",
-  QDID_Big_eye: "Big Eye",
-  QDID_ALB: "ALB",
+type SpeciesQuantityColumn = {
+  productId: string;
+  fallbackField?: string;
 };
 
+const SPECIES_QUANTITY_COLUMNS: Record<string, SpeciesQuantityColumn> = {
+  QDID_skipjack: { productId: "Skipjack", fallbackField: "CC_noSkipjack" },
+  QDID_Yellowfin: { productId: "Yellowfin", fallbackField: "CC_noYellowfin" },
+  QDID_Big_eye: { productId: "Big Eye", fallbackField: "CC_noBig_eye" },
+  QDID_ALB: { productId: "ALB", fallbackField: "CC_noALB" },
+  QDID_Bonito: { productId: "Bonito" },
+};
+
+const REQUIRED_SUPPLIER_HEADERS = [
+  "Invoice_no",
+  "PO_Number",
+  "Lot_no",
+  "Fish_Vessel_Name",
+  "Carrier_Name",
+  "Plant",
+  "Consignee",
+] as const;
+
 const EVENT_TIME_ZONE = "+7:00";
-const LANDING_PORT_ID = "BANGKOK PORT";
+const SUPPLIER_HEADER_ROW_INDEX = 5; // Excel row 6
 
 type CellValue = string | number | boolean | Date | null | undefined;
 
@@ -42,6 +68,40 @@ type ProductLine = {
   quantity: number;
 };
 
+type SourceRowEntry = {
+  excelRowNumber: number;
+  vesselIndex: number;
+  row: CellValue[];
+};
+
+type VesselContribution = {
+  sourceRowNumber: number;
+  lot: CellValue;
+  quantity: number;
+  row: CellValue[];
+};
+
+type PoSpeciesSummary = {
+  productId: string;
+  totalQuantity: number;
+  vesselContributions: VesselContribution[];
+};
+
+type PoGroup = {
+  poNumber: string;
+  invoiceNumber: CellValue;
+  carrierName: CellValue;
+  plant: CellValue;
+  consignee: ConsigneeCode;
+  memberRows: SourceRowEntry[];
+  jointLot: string;
+  speciesSummaries: Map<string, PoSpeciesSummary>;
+};
+
+type GeneratedEventRow = {
+  cells: CellValue[];
+};
+
 type EventDefinition = {
   step: string;
   eventType: string;
@@ -50,7 +110,6 @@ type EventDefinition = {
   locationField?: string;
   shipFromField?: string;
   shipToField?: string;
-  hardcodedShipTo?: string;
   idAlias?: string;
 };
 
@@ -58,11 +117,25 @@ export type ConversionResult = {
   workbook: ExcelJS.Workbook;
   rows: CellValue[][];
   outputFileName: string;
+  outputCsvFileName: string;
+  consignee: ConsigneeCode;
   sourceRows: number;
   outputRows: number;
 };
 
-const EVENT_DEFINITIONS: EventDefinition[] = [
+export type ConversionBundle = {
+  sourceRows: number;
+  outputRows: number;
+  outputs: Partial<Record<ConsigneeCode, ConversionResult>>;
+};
+
+export function outputFileNameFor(consignee: ConsigneeCode, format: OutputFormat): string {
+  return format === "csv"
+    ? `Wholechain_events_${consignee}.csv`
+    : `Wholechain_events_${consignee}.xlsx`;
+}
+
+const VESSEL_EVENT_DEFINITIONS: EventDefinition[] = [
   {
     step: "Catching",
     eventType: "Commission",
@@ -89,64 +162,69 @@ const EVENT_DEFINITIONS: EventDefinition[] = [
     shipToField: "Carrier_Name",
     idAlias: "transhipment_movement",
   },
-  {
-    step: "Shipping to landing",
-    eventType: "Ship",
-    dateField: "Unload_Start_Date",
-    eventTime: "17:00:00",
-    shipFromField: "Carrier_Name",
-    hardcodedShipTo: LANDING_PORT_ID,
-    idAlias: "landing_movement",
-  },
-  {
-    step: "Receiving at landing",
-    eventType: "Receive",
-    dateField: "Unload_Finish_Date",
-    eventTime: "18:00:00",
-    shipFromField: "Carrier_Name",
-    hardcodedShipTo: LANDING_PORT_ID,
-    idAlias: "landing_movement",
-  },
 ];
 
-class EventIdAllocator {
-  private nextId = 1;
-  private ids = new Map<string, number>();
+const PO_SHIP_TO_PLANT_DEFINITION: EventDefinition = {
+  step: "Shipping to landing",
+  eventType: "Ship",
+  dateField: "Unload_Start_Date",
+  eventTime: "17:00:00",
+  shipFromField: "Carrier_Name",
+  idAlias: "landing_movement",
+};
 
-  getId(key: unknown[]): number {
-    const stableKey = JSON.stringify(key);
-    const existingId = this.ids.get(stableKey);
-    if (existingId) {
-      return existingId;
-    }
+const VESSEL_EVENT_ID_ABBREV: Record<string, string> = {
+  Catching: "Com",
+  "Shipping to transhipment": "ShipTranship",
+  "Receiving at transhipment": "RecTranship",
+};
 
-    const id = this.nextId;
-    this.ids.set(stableKey, id);
-    this.nextId += 1;
-    return id;
-  }
+const SPECIES_PRODUCT_ORDER = Object.values(SPECIES_QUANTITY_COLUMNS).map(
+  (config) => config.productId,
+);
+
+function formatEventId(poNumber: string, abbrev: string, index: number): string {
+  return `${poNumber} - ${abbrev}${index}`;
 }
 
-export async function convertSupplierWorkbook(file: File): Promise<ConversionResult> {
+export async function convertSupplierWorkbook(file: File): Promise<ConversionBundle> {
   const arrayBuffer = await file.arrayBuffer();
   const inputWorkbook = new ExcelJS.Workbook();
   await inputWorkbook.xlsx.load(arrayBuffer);
 
-  const worksheet = inputWorkbook.worksheets[0];
-  if (!worksheet) {
-    throw new Error("The uploaded workbook does not contain any sheets.");
+  const sheetRows = findSupplierSheetRows(inputWorkbook);
+  const { outputs: rowOutputs, sourceRows } = generateEvents(sheetRows);
+  const outputs: ConversionBundle["outputs"] = {};
+  let outputRows = 0;
+
+  for (const consignee of ["TU", "TUM"] as const) {
+    const rows = rowOutputs[consignee];
+    if (!rows || rows.length <= 1) {
+      continue;
+    }
+
+    outputs[consignee] = {
+      workbook: buildOutputWorkbook(rows),
+      rows,
+      outputFileName: outputFileNameFor(consignee, "xlsx"),
+      outputCsvFileName: outputFileNameFor(consignee, "csv"),
+      consignee,
+      sourceRows,
+      outputRows: rows.length - 1,
+    };
+    outputRows += rows.length - 1;
   }
 
-  const sheetRows = worksheetToRows(worksheet);
-  const { rows, sourceRows } = generateEvents(sheetRows);
-  const outputWorkbook = buildOutputWorkbook(rows);
+  if (outputRows === 0 && sourceRows > 0) {
+    throw new Error(
+      `No events were generated from ${sourceRows} supplier row(s). Each row needs at least one non-zero species quantity in QDID_skipjack, QDID_Yellowfin, QDID_Big_eye, QDID_ALB, or QDID_Bonito (or the matching CC_no* columns), plus catch, transhipment, and unload start dates.`,
+    );
+  }
 
   return {
-    workbook: outputWorkbook,
-    rows,
-    outputFileName: OUTPUT_FILE_NAME,
     sourceRows,
-    outputRows: rows.length - 1,
+    outputRows,
+    outputs,
   };
 }
 
@@ -158,6 +236,53 @@ export async function downloadWorkbook(
   const blob = new Blob([buffer], {
     type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   });
+  downloadBlob(blob, fileName);
+}
+
+export async function downloadConversionResult(
+  result: ConversionResult,
+  format: OutputFormat = "xlsx",
+): Promise<void> {
+  if (format === "csv") {
+    downloadCsv(result.rows, result.outputCsvFileName);
+    return;
+  }
+
+  await downloadWorkbook(result.workbook, result.outputFileName);
+}
+
+function downloadCsv(rows: CellValue[][], fileName: string): void {
+  const csv = rowsToCsv(rows);
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+  downloadBlob(blob, fileName);
+}
+
+function rowsToCsv(rows: CellValue[][]): string {
+  return rows.map((row) => row.map(formatCsvCell).join(",")).join("\r\n");
+}
+
+function formatCsvCell(value: CellValue): string {
+  if (value === null || value === undefined) {
+    return "";
+  }
+
+  const text =
+    value instanceof Date
+      ? value.toISOString()
+      : typeof value === "boolean"
+        ? value
+          ? "TRUE"
+          : "FALSE"
+        : String(value);
+
+  if (/[",\r\n]/.test(text)) {
+    return `"${text.replaceAll('"', '""')}"`;
+  }
+
+  return text;
+}
+
+function downloadBlob(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -168,16 +293,39 @@ export async function downloadWorkbook(
   URL.revokeObjectURL(url);
 }
 
+function findSupplierSheetRows(workbook: ExcelJS.Workbook): CellValue[][] {
+  if (workbook.worksheets.length === 0) {
+    throw new Error("The uploaded workbook does not contain any sheets.");
+  }
+
+  for (const worksheet of workbook.worksheets) {
+    const sheetRows = worksheetToRows(worksheet);
+    if (hasSupplierHeaderRow(sheetRows)) {
+      return sheetRows;
+    }
+  }
+
+  throw new Error(
+    `Could not find a worksheet with the supplier header row on row 6 containing: ${REQUIRED_SUPPLIER_HEADERS.join(", ")}.`,
+  );
+}
+
 function worksheetToRows(worksheet: ExcelJS.Worksheet): CellValue[][] {
   const rows: CellValue[][] = [];
-  const rowCount = worksheet.rowCount;
-  const columnCount = worksheet.columnCount;
+  let maxColumn = worksheet.columnCount;
 
+  worksheet.eachRow({ includeEmpty: true }, (row) => {
+    row.eachCell({ includeEmpty: true }, (_cell, columnNumber) => {
+      maxColumn = Math.max(maxColumn, columnNumber);
+    });
+  });
+
+  const rowCount = Math.max(worksheet.rowCount, worksheet.actualRowCount ?? 0);
   for (let rowNumber = 1; rowNumber <= rowCount; rowNumber += 1) {
     const row = worksheet.getRow(rowNumber);
     const values: CellValue[] = [];
 
-    for (let columnNumber = 1; columnNumber <= columnCount; columnNumber += 1) {
+    for (let columnNumber = 1; columnNumber <= maxColumn; columnNumber += 1) {
       values.push(normalizeWorkbookValue(row.getCell(columnNumber).value));
     }
 
@@ -219,61 +367,432 @@ function normalizeWorkbookValue(value: ExcelJS.CellValue): CellValue {
   return null;
 }
 
-function generateEvents(sheetRows: CellValue[][]): { rows: CellValue[][]; sourceRows: number } {
-  const headerRowIndex = findHeaderRow(sheetRows, [
-    "Invoice_no",
-    "PO_Number",
-    "Lot_no",
-    "Fish_Vessel_Name",
-  ]);
+function generateEvents(sheetRows: CellValue[][]): {
+  outputs: Partial<Record<ConsigneeCode, CellValue[][]>>;
+  sourceRows: number;
+} {
+  const headerRowIndex = getSupplierHeaderRowIndex(sheetRows);
   const headers = buildHeaderIndex(sheetRows[headerRowIndex] ?? []);
 
-  const required = ["Invoice_no", "PO_Number", "Lot_no", "Fish_Vessel_Name", "Carrier_Name"];
-  const missing = required.filter((field) => !(field in headers));
+  const missing = REQUIRED_SUPPLIER_HEADERS.filter((field) => !(field in headers));
   if (missing.length > 0) {
-    throw new Error(`Missing required supplier-sheet columns: ${missing.join(", ")}`);
+    throw new Error(
+      `Missing required supplier-sheet columns on row ${headerRowIndex + 1}: ${missing.join(", ")}`,
+    );
   }
 
   const sourceRows = sheetRows
     .slice(headerRowIndex + 1)
     .map((row, offset) => ({
       excelRowNumber: headerRowIndex + offset + 2,
+      vesselIndex: 0,
       row,
     }))
     .filter(({ row }) => row.some((value) => value !== null && value !== undefined && value !== ""));
 
-  const idAllocator = new EventIdAllocator();
-  const outputRows: CellValue[][] = [[...OUTPUT_COLUMNS]];
+  const poGroups = buildPoGroups(sourceRows, headers);
+  const buckets: Record<ConsigneeCode, CellValue[][]> = {
+    TU: [[...OUTPUT_COLUMNS]],
+    TUM: [[...OUTPUT_COLUMNS]],
+  };
 
-  // Stage-major output matches the hand-built mapping and the Python script.
-  for (const eventDef of EVENT_DEFINITIONS) {
-    for (const { excelRowNumber, row } of sourceRows) {
-      outputRows.push(
-        ...makeRowsForEventDefinition(eventDef, row, headers, excelRowNumber, idAllocator),
-      );
+  const appendGeneratedRows = (poGroup: PoGroup, generatedRows: GeneratedEventRow[]) => {
+    for (const generatedRow of generatedRows) {
+      buckets[poGroup.consignee].push(generatedRow.cells);
+    }
+  };
+
+  // Stage-major output: vessel events, then transform, then PO-level ship to plant.
+  for (const eventDef of VESSEL_EVENT_DEFINITIONS) {
+    for (const poGroup of poGroups) {
+      for (const memberRow of poGroup.memberRows) {
+        appendGeneratedRows(
+          poGroup,
+          makeVesselEventRows(
+            eventDef,
+            memberRow,
+            poGroup,
+            headers,
+          ),
+        );
+      }
+    }
+  }
+
+  for (const poGroup of poGroups) {
+    for (const species of poGroup.speciesSummaries.values()) {
+      appendGeneratedRows(poGroup, makeTransformRows(poGroup, species, headers));
+    }
+  }
+
+  for (const poGroup of poGroups) {
+    for (const species of poGroup.speciesSummaries.values()) {
+      appendGeneratedRows(poGroup, makePoShipToPlantRows(poGroup, species, headers));
+    }
+  }
+
+  const outputs: Partial<Record<ConsigneeCode, CellValue[][]>> = {};
+  for (const consignee of ["TU", "TUM"] as const) {
+    if (buckets[consignee].length > 1) {
+      outputs[consignee] = buckets[consignee];
     }
   }
 
   return {
-    rows: outputRows,
+    outputs,
     sourceRows: sourceRows.length,
   };
 }
 
-function findHeaderRow(sheetRows: CellValue[][], requiredHeaders: string[]): number {
-  const required = new Set(requiredHeaders);
-  const rowLimit = Math.min(sheetRows.length, 30);
+function buildPoGroups(sourceRows: SourceRowEntry[], headers: Record<string, number>): PoGroup[] {
+  const groupMap = new Map<string, PoGroup>();
 
-  for (let rowIndex = 0; rowIndex < rowLimit; rowIndex += 1) {
-    const headers = new Set((sheetRows[rowIndex] ?? []).map((value) => normalizeHeader(value)));
-    if ([...required].every((header) => headers.has(header))) {
+  for (const entry of sourceRows) {
+    const poValue = cellValue(entry.row, headers, "PO_Number");
+    if (poValue === null || poValue === undefined || poValue === "") {
+      throw new Error(`Missing PO_Number on supplier sheet row ${entry.excelRowNumber}.`);
+    }
+
+    const poNumber = String(poValue);
+    const carrierName = cellValue(entry.row, headers, "Carrier_Name");
+    const plant = cellValue(entry.row, headers, "Plant");
+    const consignee = parseConsignee(cellValue(entry.row, headers, "Consignee"), entry.excelRowNumber);
+    const invoiceNumber = cellValue(entry.row, headers, "Invoice_no");
+
+    let group = groupMap.get(poNumber);
+    if (!group) {
+      if (plant === null || plant === undefined || plant === "") {
+        throw new Error(`Missing Plant for PO ${poNumber} on row ${entry.excelRowNumber}.`);
+      }
+
+      group = {
+        poNumber,
+        invoiceNumber,
+        carrierName,
+        plant,
+        consignee,
+        memberRows: [],
+        jointLot: "",
+        speciesSummaries: new Map(),
+      };
+      groupMap.set(poNumber, group);
+    }
+
+    if (String(group.carrierName ?? "") !== String(carrierName ?? "")) {
+      throw new Error(
+        `PO ${poNumber} has mixed carrier vessels (${group.carrierName} vs ${carrierName}) on row ${entry.excelRowNumber}.`,
+      );
+    }
+
+    if (String(group.plant ?? "") !== String(plant ?? "")) {
+      throw new Error(
+        `PO ${poNumber} has mixed plant values (${group.plant} vs ${plant}) on row ${entry.excelRowNumber}.`,
+      );
+    }
+
+    if (group.consignee !== consignee) {
+      throw new Error(
+        `PO ${poNumber} has mixed Consignee values (${group.consignee} vs ${consignee}) on row ${entry.excelRowNumber}.`,
+      );
+    }
+
+    group.memberRows.push({
+      ...entry,
+      vesselIndex: group.memberRows.length + 1,
+    });
+  }
+
+  const poGroups = [...groupMap.values()];
+  for (const group of poGroups) {
+    const lots = group.memberRows
+      .map((entry) => cellValue(entry.row, headers, "Lot_no"))
+      .filter((lot) => lot !== null && lot !== undefined && lot !== "")
+      .map((lot) => String(lot));
+
+    group.jointLot = generateJointLot(group.poNumber, lots);
+    group.speciesSummaries = summarizePoSpecies(group, headers);
+  }
+
+  return poGroups;
+}
+
+function parseConsignee(value: CellValue, excelRowNumber: number): ConsigneeCode {
+  const text = String(value ?? "").trim().toUpperCase();
+  if (text === "TU" || text === "TUM") {
+    return text;
+  }
+
+  throw new Error(
+    `Unsupported Consignee "${String(value ?? "")}" on supplier sheet row ${excelRowNumber}. Expected TU or TUM.`,
+  );
+}
+
+function formatIndividualLot(poNumber: string, lot: CellValue): string {
+  return `${poNumber} - ${String(lot ?? "")}`;
+}
+
+function generateJointLot(poNumber: string, lots: string[]): string {
+  if (lots.length === 0) {
+    return poNumber;
+  }
+
+  const prefixed = lots.map((lot) => `(${formatIndividualLot(poNumber, lot)})`);
+  return `${poNumber} - ${prefixed.join("/")}`;
+}
+
+function summarizePoSpecies(
+  poGroup: PoGroup,
+  headers: Record<string, number>,
+): Map<string, PoSpeciesSummary> {
+  const summaries = new Map<string, PoSpeciesSummary>();
+
+  for (const { excelRowNumber, row } of poGroup.memberRows) {
+    const productLines = extractProductLines(row, headers);
+    const lot = cellValue(row, headers, "Lot_no");
+
+    for (const product of productLines) {
+      let summary = summaries.get(product.productId);
+      if (!summary) {
+        summary = {
+          productId: product.productId,
+          totalQuantity: 0,
+          vesselContributions: [],
+        };
+        summaries.set(product.productId, summary);
+      }
+
+      summary.totalQuantity += product.quantity;
+      summary.vesselContributions.push({
+        sourceRowNumber: excelRowNumber,
+        lot,
+        quantity: product.quantity,
+        row,
+      });
+    }
+  }
+
+  return summaries;
+}
+
+function transformEventIndex(poGroup: PoGroup, productId: string): number {
+  const present = SPECIES_PRODUCT_ORDER.filter((id) => poGroup.speciesSummaries.has(id));
+  return present.indexOf(productId) + 1;
+}
+
+function makeVesselEventRows(
+  eventDef: EventDefinition,
+  memberRow: SourceRowEntry,
+  poGroup: PoGroup,
+  headers: Record<string, number>,
+): GeneratedEventRow[] {
+  const productLines = extractProductLines(memberRow.row, headers);
+  if (productLines.length === 0) {
+    return [];
+  }
+
+  const eventDate = getEventDate(memberRow.row, headers, eventDef.dateField);
+  if (eventDate === null) {
+    return [];
+  }
+
+  const invoice = cellValue(memberRow.row, headers, "Invoice_no");
+  const lot = formatIndividualLot(poGroup.poNumber, cellValue(memberRow.row, headers, "Lot_no"));
+  const eventTime = formatEventTime(eventDate, eventDef.eventTime);
+  const locationId = eventDef.locationField
+    ? cellValue(memberRow.row, headers, eventDef.locationField)
+    : null;
+  const shipFrom = eventDef.shipFromField
+    ? cellValue(memberRow.row, headers, eventDef.shipFromField)
+    : null;
+  const shipTo = eventDef.shipToField
+    ? cellValue(memberRow.row, headers, eventDef.shipToField)
+    : null;
+  const abbrev = VESSEL_EVENT_ID_ABBREV[eventDef.step] ?? eventDef.eventType;
+  const eventId = formatEventId(poGroup.poNumber, abbrev, memberRow.vesselIndex);
+
+  return productLines.map((product) => ({
+    cells: buildEventRow({
+      step: eventDef.step,
+      type: eventDef.eventType,
+      eventTime,
+      eventId,
+      invoice,
+      lot,
+      productId: product.productId,
+      quantity: product.quantity,
+      productInstanceType: null,
+      po: null,
+      locationId,
+      shipFrom,
+      shipTo,
+    }),
+  }));
+}
+
+function makeTransformRows(
+  poGroup: PoGroup,
+  species: PoSpeciesSummary,
+  headers: Record<string, number>,
+): GeneratedEventRow[] {
+  const referenceRow = poGroup.memberRows[0]?.row;
+  if (!referenceRow) {
+    return [];
+  }
+
+  const shipToPlantDef = PO_SHIP_TO_PLANT_DEFINITION;
+  const eventDate = getEventDate(referenceRow, headers, shipToPlantDef.dateField);
+  if (eventDate === null) {
+    return [];
+  }
+
+  const eventTime = formatEventTimeHoursBefore(eventDate, shipToPlantDef.eventTime, 1);
+  const eventId = formatEventId(
+    poGroup.poNumber,
+    "Transform",
+    transformEventIndex(poGroup, species.productId),
+  );
+  const carrier = poGroup.carrierName;
+
+  const rows: GeneratedEventRow[] = species.vesselContributions.map((contribution) => ({
+    cells: buildEventRow({
+      step: "Transform on carrier",
+      type: "Transform",
+      eventTime,
+      eventId,
+      invoice: poGroup.invoiceNumber,
+      lot: formatIndividualLot(poGroup.poNumber, contribution.lot),
+      productId: species.productId,
+      quantity: contribution.quantity,
+      productInstanceType: "input",
+      po: null,
+      locationId: carrier,
+      shipFrom: null,
+      shipTo: null,
+    }),
+  }));
+
+  rows.push({
+    cells: buildEventRow({
+      step: "Transform on carrier",
+      type: "Transform",
+      eventTime,
+      eventId,
+      invoice: poGroup.invoiceNumber,
+      lot: poGroup.jointLot,
+      productId: species.productId,
+      quantity: species.totalQuantity,
+      productInstanceType: "output",
+      po: null,
+      locationId: carrier,
+      shipFrom: null,
+      shipTo: null,
+    }),
+  });
+
+  return rows;
+}
+
+function makePoShipToPlantRows(
+  poGroup: PoGroup,
+  species: PoSpeciesSummary,
+  headers: Record<string, number>,
+): GeneratedEventRow[] {
+  const referenceRow = poGroup.memberRows[0]?.row;
+  if (!referenceRow) {
+    return [];
+  }
+
+  const eventDate = getEventDate(referenceRow, headers, PO_SHIP_TO_PLANT_DEFINITION.dateField);
+  if (eventDate === null) {
+    return [];
+  }
+
+  const eventId = formatEventId(poGroup.poNumber, "ShipPlant", 1);
+
+  return [
+    {
+      cells: buildEventRow({
+        step: PO_SHIP_TO_PLANT_DEFINITION.step,
+        type: PO_SHIP_TO_PLANT_DEFINITION.eventType,
+        eventTime: formatEventTime(eventDate, PO_SHIP_TO_PLANT_DEFINITION.eventTime),
+        eventId,
+        invoice: poGroup.invoiceNumber,
+        lot: poGroup.jointLot,
+        productId: species.productId,
+        quantity: species.totalQuantity,
+        productInstanceType: null,
+        po: poGroup.poNumber,
+        locationId: null,
+        shipFrom: poGroup.carrierName,
+        shipTo: CONSIGNEE_SHIP_TO[poGroup.consignee],
+      }),
+    },
+  ];
+}
+
+function buildEventRow(params: {
+  step: string;
+  type: string;
+  eventTime: string;
+  eventId: string;
+  invoice: CellValue;
+  lot: CellValue;
+  productId: string;
+  quantity: number;
+  productInstanceType: CellValue;
+  po: CellValue;
+  locationId: CellValue;
+  shipFrom: CellValue;
+  shipTo: CellValue;
+}): CellValue[] {
+  return [
+    params.step,
+    params.type,
+    params.eventTime,
+    EVENT_TIME_ZONE,
+    params.eventId,
+    params.invoice,
+    params.lot,
+    params.productId,
+    Number.isInteger(params.quantity) ? params.quantity : Number(params.quantity),
+    params.productInstanceType,
+    params.po,
+    params.locationId,
+    params.shipFrom,
+    params.shipTo,
+  ];
+}
+
+function hasSupplierHeaderRow(sheetRows: CellValue[][]): boolean {
+  try {
+    getSupplierHeaderRowIndex(sheetRows);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getSupplierHeaderRowIndex(sheetRows: CellValue[][]): number {
+  const candidateIndexes = [
+    SUPPLIER_HEADER_ROW_INDEX,
+    SUPPLIER_HEADER_ROW_INDEX - 1,
+    SUPPLIER_HEADER_ROW_INDEX + 1,
+    SUPPLIER_HEADER_ROW_INDEX - 2,
+    SUPPLIER_HEADER_ROW_INDEX + 2,
+  ];
+
+  for (const rowIndex of candidateIndexes) {
+    if (rowIndex < 0 || rowIndex >= sheetRows.length) {
+      continue;
+    }
+
+    const headers = buildHeaderIndex(sheetRows[rowIndex] ?? []);
+    if (REQUIRED_SUPPLIER_HEADERS.every((field) => field in headers)) {
       return rowIndex;
     }
   }
 
-  throw new Error(
-    `Could not find a header row containing required columns: ${[...required].sort().join(", ")}`,
-  );
+  throw new Error("The uploaded workbook does not contain a supplier header row on row 6.");
 }
 
 function buildHeaderIndex(headerRow: CellValue[]): Record<string, number> {
@@ -312,9 +831,13 @@ function cellValue(row: CellValue[], headers: Record<string, number>, field: str
 }
 
 function extractProductLines(row: CellValue[], headers: Record<string, number>): ProductLine[] {
-  return Object.entries(SPECIES_QUANTITY_COLUMNS).flatMap(([quantityField, productId]) => {
-    const quantity = toQuantity(cellValue(row, headers, quantityField));
-    return quantity === null ? [] : [{ productId, quantity }];
+  return Object.entries(SPECIES_QUANTITY_COLUMNS).flatMap(([quantityField, config]) => {
+    const quantity =
+      toQuantity(cellValue(row, headers, quantityField)) ??
+      (config.fallbackField
+        ? toQuantity(cellValue(row, headers, config.fallbackField))
+        : null);
+    return quantity === null ? [] : [{ productId: config.productId, quantity }];
   });
 }
 
@@ -329,89 +852,6 @@ function toQuantity(value: CellValue): number | null {
   }
 
   return quantity;
-}
-
-function makeRowsForEventDefinition(
-  eventDef: EventDefinition,
-  sourceRow: CellValue[],
-  headers: Record<string, number>,
-  sourceRowNumber: number,
-  idAllocator: EventIdAllocator,
-): CellValue[][] {
-  const productLines = extractProductLines(sourceRow, headers);
-  if (productLines.length === 0) {
-    return [];
-  }
-
-  const eventDate = getEventDate(sourceRow, headers, eventDef.dateField);
-  if (eventDate === null) {
-    return [];
-  }
-
-  const invoice = cellValue(sourceRow, headers, "Invoice_no");
-  const lot = cellValue(sourceRow, headers, "Lot_no");
-  const po = cellValue(sourceRow, headers, "PO_Number");
-  const eventId = idAllocator.getId(eventKey(eventDef, sourceRow, headers, sourceRowNumber));
-  const eventTime = formatEventTime(eventDate, eventDef.eventTime);
-  const locationId = eventDef.locationField
-    ? cellValue(sourceRow, headers, eventDef.locationField)
-    : null;
-  const shipFrom = eventDef.shipFromField
-    ? cellValue(sourceRow, headers, eventDef.shipFromField)
-    : null;
-  const shipTo =
-    eventDef.hardcodedShipTo ??
-    (eventDef.shipToField ? cellValue(sourceRow, headers, eventDef.shipToField) : null);
-
-  return productLines.map((product) => [
-    eventDef.step,
-    eventDef.eventType,
-    eventTime,
-    EVENT_TIME_ZONE,
-    eventId,
-    invoice,
-    lot,
-    product.productId,
-    Number.isInteger(product.quantity) ? product.quantity : Number(product.quantity),
-    po,
-    locationId,
-    shipFrom,
-    shipTo,
-  ]);
-}
-
-function eventKey(
-  eventDef: EventDefinition,
-  row: CellValue[],
-  headers: Record<string, number>,
-  sourceRowNumber: number,
-): unknown[] {
-  const alias = eventDef.idAlias ?? eventDef.step;
-  const invoice = cellValue(row, headers, "Invoice_no");
-  const lot = cellValue(row, headers, "Lot_no");
-  const po = cellValue(row, headers, "PO_Number");
-  const vessel = cellValue(row, headers, "Fish_Vessel_Name");
-  const carrier = cellValue(row, headers, "Carrier_Name");
-
-  let eventDate: SimpleDate | null;
-  if (alias === "transhipment_movement") {
-    eventDate = getEventDate(row, headers, "TRANSHIPMENTPERIOD_Start");
-  } else if (alias === "landing_movement") {
-    eventDate = getEventDate(row, headers, "Unload_Start_Date");
-  } else {
-    eventDate = getEventDate(row, headers, eventDef.dateField);
-  }
-
-  return [
-    alias,
-    eventDate ? formatDate(eventDate) : null,
-    String(invoice ?? ""),
-    String(po ?? ""),
-    String(lot ?? ""),
-    String(vessel ?? ""),
-    String(carrier ?? ""),
-    sourceRowNumber,
-  ];
 }
 
 function getEventDate(
@@ -530,8 +970,30 @@ function toDate(value: CellValue): SimpleDate | null {
     parseDateWithOrder(text, "ymd", "-") ??
     parseDateWithOrder(text, "dmy", "/") ??
     parseDateWithOrder(text, "mdy", "/") ??
-    parseDateWithOrder(text, "dmy", "-")
+    parseDateWithOrder(text, "dmy", "-") ??
+    parseDateWithMonthName(text)
   );
+}
+
+function parseDateWithMonthName(text: string): SimpleDate | null {
+  const match = text.match(/^(\d{1,2})[-\s/]([A-Za-z]{3,9})[-\s/](\d{2,4})$/);
+  if (!match) {
+    return null;
+  }
+
+  const day = Number.parseInt(match[1], 10);
+  const month = monthToNumber(match[2]);
+  let year = Number.parseInt(match[3], 10);
+
+  if (month === null || !Number.isFinite(day) || !Number.isFinite(year)) {
+    return null;
+  }
+
+  if (year < 100) {
+    year += 2000;
+  }
+
+  return isValidDateParts(year, month, day) ? { year, month, day } : null;
 }
 
 function parseDateWithOrder(
@@ -575,6 +1037,28 @@ function isValidDateParts(year: number, month: number, day: number): boolean {
 
 function formatEventTime(eventDate: SimpleDate, eventClock: string): string {
   return `${formatDate(eventDate)}T${eventClock}+00:00`;
+}
+
+function formatEventTimeHoursBefore(
+  eventDate: SimpleDate,
+  eventClock: string,
+  hoursBefore: number,
+): string {
+  const [hour, minute, second] = eventClock.split(":").map((part) => Number.parseInt(part, 10));
+  const dateTime = new Date(eventDate.year, eventDate.month - 1, eventDate.day, hour, minute, second);
+  dateTime.setHours(dateTime.getHours() - hoursBefore);
+
+  const adjustedDate: SimpleDate = {
+    year: dateTime.getFullYear(),
+    month: dateTime.getMonth() + 1,
+    day: dateTime.getDate(),
+  };
+  const adjustedClock = `${dateTime.getHours().toString().padStart(2, "0")}:${dateTime
+    .getMinutes()
+    .toString()
+    .padStart(2, "0")}:${dateTime.getSeconds().toString().padStart(2, "0")}`;
+
+  return formatEventTime(adjustedDate, adjustedClock);
 }
 
 function formatDate(eventDate: SimpleDate): string {

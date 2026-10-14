@@ -2,14 +2,22 @@
 
 A Netlify-ready web app that converts the Thai Union Big Supplier Sheet into the Wholechain event workbook.
 
-The browser app preserves the transformation logic from `Tu_supplier_mapping.py`:
+For the full traceability flow (Stage 1 tool output, Wholechain upload, and SAP/CDP Stage 2 integration), see **[TRACEABILITY_OVERVIEW.md](TRACEABILITY_OVERVIEW.md)**.
 
-- Finds the supplier-sheet header row in the first 30 rows.
-- Expands non-empty species quantity columns for Skipjack, Yellowfin, Big Eye, and ALB.
-- Creates the five Wholechain event stages in stage-major order.
-- Reuses event IDs for paired ship/receive movements.
-- Skips incomplete stages instead of inventing missing dates.
-- Writes a workbook named `Wholechain_events.xlsx` with the sheet `TU Supplier to Wholechain event`.
+The browser app converts supplier rows into Wholechain events grouped by **PO number**:
+
+- Reads supplier-sheet headers from **row 6** of the first worksheet.
+- Groups fishing-vessel rows by `PO_Number` and validates consistent carrier, plant, and consignee per PO.
+- Expands non-empty species quantity columns for Skipjack, Yellowfin, Big Eye, ALB, and Bonito.
+- Creates vessel-level catch, ship-to-carrier, and receive-on-carrier events per fishing vessel row.
+- Creates **Transform** events on the carrier that merge individual lots into one joint lot per PO (`{PO_Number} - ({PO_Number} - {lot1})/({PO_Number} - {lot2})/...`).
+- Prefixes individual lots as `{PO_Number} - {lot}` on catching, transhipment, and transform input rows.
+- Creates one ship-to-plant row per PO and species using the joint lot and summed quantity.
+- Ships to **TU (101)** or **TUM (102)** based on the `Consignee` column.
+- Emits events in stage-major order: Catching, Ship to transhipment, Receive at transhipment, Transform, Ship to plant.
+- Adds a `ProductInstance-Type` column (`input`/`output` on Transform rows, blank elsewhere).
+- Uses species names from the supplier sheet (Skipjack, Yellowfin, Big Eye, ALB) as product IDs.
+- Writes separate workbooks `Wholechain_events_TU.xlsx` and/or `Wholechain_events_TUM.xlsx` (or CSV).
 
 ## Run Locally
 
@@ -18,7 +26,7 @@ npm install
 npm run dev
 ```
 
-Open the local URL Vite prints, upload the supplier workbook, then download the generated Wholechain workbook.
+Open the local URL Vite prints, upload the supplier workbook, then download the TU and/or TUM Wholechain files.
 
 ## Build
 

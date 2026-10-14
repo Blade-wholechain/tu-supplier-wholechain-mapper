@@ -1,9 +1,11 @@
 import { useMemo, useRef, useState } from "react";
 import {
   convertSupplierWorkbook,
-  downloadWorkbook,
-  type ConversionResult,
-  OUTPUT_FILE_NAME,
+  downloadConversionResult,
+  outputFileNameFor,
+  type ConsigneeCode,
+  type ConversionBundle,
+  type OutputFormat,
 } from "./mapping";
 
 type Status = "idle" | "processing" | "ready" | "error";
@@ -12,8 +14,9 @@ export default function App() {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [status, setStatus] = useState<Status>("idle");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [result, setResult] = useState<ConversionResult | null>(null);
+  const [result, setResult] = useState<ConversionBundle | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [outputFormat, setOutputFormat] = useState<OutputFormat>("xlsx");
 
   const helperText = useMemo(() => {
     if (status === "processing") {
@@ -21,7 +24,9 @@ export default function App() {
     }
 
     if (status === "ready" && result) {
-      return `Created ${result.outputRows.toLocaleString()} event/product rows from ${result.sourceRows.toLocaleString()} supplier rows.`;
+      const consignees = (["TU", "TUM"] as const).filter((code) => result.outputs[code]);
+      const consigneeLabel = consignees.length > 0 ? consignees.join(" and ") : "no consignee";
+      return `Created ${result.outputRows.toLocaleString()} event/product rows from ${result.sourceRows.toLocaleString()} supplier rows (${consigneeLabel}).`;
     }
 
     return "Upload the Thai Union Big Supplier Sheet workbook to generate the Wholechain event file.";
@@ -47,12 +52,13 @@ export default function App() {
     }
   }
 
-  async function handleDownload() {
-    if (!result) {
+  async function handleDownload(consignee: ConsigneeCode) {
+    const output = result?.outputs[consignee];
+    if (!output) {
       return;
     }
 
-    await downloadWorkbook(result.workbook, result.outputFileName);
+    await downloadConversionResult(output, outputFormat);
   }
 
   function resetUpload() {
@@ -94,13 +100,32 @@ export default function App() {
         </div>
 
         <div className="actions">
+          <label className="format-select">
+            <span>Download as</span>
+            <select
+              value={outputFormat}
+              disabled={!result}
+              onChange={(event) => setOutputFormat(event.target.value as OutputFormat)}
+            >
+              <option value="xlsx">Excel (.xlsx)</option>
+              <option value="csv">CSV (.csv)</option>
+            </select>
+          </label>
           <button
             type="button"
             className="primary-button"
-            disabled={!result}
-            onClick={() => void handleDownload()}
+            disabled={!result?.outputs.TU}
+            onClick={() => void handleDownload("TU")}
           >
-            Download {OUTPUT_FILE_NAME}
+            Download TU {outputFileNameFor("TU", outputFormat)}
+          </button>
+          <button
+            type="button"
+            className="primary-button"
+            disabled={!result?.outputs.TUM}
+            onClick={() => void handleDownload("TUM")}
+          >
+            Download TUM {outputFileNameFor("TUM", outputFormat)}
           </button>
           <button type="button" className="secondary-button" onClick={resetUpload}>
             Start over
@@ -112,15 +137,17 @@ export default function App() {
         <article>
           <h2>What It Generates</h2>
           <p>
-            A workbook named <strong>{OUTPUT_FILE_NAME}</strong> with a sheet named{" "}
-            <strong>TU Supplier to Wholechain event</strong>.
+            Separate event files for <strong>TU</strong> and <strong>TUM</strong> consignees
+            ({outputFileNameFor("TU", "xlsx")} / {outputFileNameFor("TUM", "xlsx")}, or CSV), with a
+            sheet named <strong>TU Supplier to Wholechain event</strong>.
           </p>
         </article>
         <article>
           <h2>Events Included</h2>
           <p>
-            Catching, shipping to transhipment, receiving at transhipment, shipping to landing,
-            and receiving at landing.
+            Catching, shipping to transhipment, receiving at transhipment, transform on carrier,
+            and shipping to plant — grouped by PO number. Ship-to-plant uses{" "}
+            <strong>TU (101)</strong> or <strong>TUM (102)</strong>.
           </p>
         </article>
         <article>
