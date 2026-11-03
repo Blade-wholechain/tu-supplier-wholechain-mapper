@@ -72,9 +72,15 @@ h1 {
   line-height: 1.65;
 }
 
+.upload-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
 .upload-zone {
   display: flex;
-  min-height: 180px;
+  min-height: 160px;
   flex-direction: column;
   align-items: center;
   justify-content: center;
@@ -188,6 +194,109 @@ h1 {
 .format-select select:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.port-question-panel {
+  margin-top: 16px;
+  padding: 18px;
+  border-radius: 18px;
+  background: #fff8eb;
+  color: #3d2e00;
+}
+
+.port-question-panel h2,
+.port-question-panel p {
+  margin-bottom: 12px;
+}
+
+.port-question-panel fieldset {
+  margin: 0 0 14px;
+  padding: 14px;
+  border: 1px solid rgba(106, 75, 0, 0.2);
+  border-radius: 14px;
+}
+
+.port-question-panel legend {
+  padding: 0 6px;
+  font-weight: 800;
+}
+
+.port-question-panel label {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.port-question-panel input {
+  min-height: 42px;
+  border: 1px solid rgba(23, 32, 51, 0.16);
+  border-radius: 12px;
+  padding: 0 12px;
+  background: #ffffff;
+}
+
+.coordinate-question-panel {
+  margin-top: 16px;
+  padding: 18px;
+  border-radius: 18px;
+  background: #fff8eb;
+  color: #3d2e00;
+}
+
+.coordinate-question-panel h2,
+.coordinate-question-panel p {
+  margin-bottom: 12px;
+}
+
+.coordinate-question-panel fieldset {
+  margin: 0 0 14px;
+  padding: 14px;
+  border: 1px solid rgba(106, 75, 0, 0.2);
+  border-radius: 14px;
+}
+
+.coordinate-question-panel legend {
+  padding: 0 6px;
+  font-weight: 800;
+}
+
+.coordinate-question-panel .choice-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.coordinate-question-panel .choice-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.coordinate-question-panel .choice-option input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+
+.warning-panel {
+  margin-top: 16px;
+  padding: 16px 18px;
+  border-radius: 18px;
+  background: #fff8eb;
+  color: #6a4b00;
+}
+
+.warning-panel ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+
+.warning-panel li + li {
+  margin-top: 6px;
 }
 
 .primary-button,
@@ -319,6 +428,7 @@ h1 {
     border-radius: 24px;
   }
 
+  .upload-grid,
   .details-grid {
     grid-template-columns: 1fr;
   }

@@ -12,7 +12,10 @@ async function main() {
     type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   });
 
-  const bundle = await convertSupplierWorkbook(file);
+  const faoFile = new File(["fao-zone,latitude,longitude\n"], "fao-zone-reference.csv", {
+    type: "text/csv",
+  });
+  const bundle = await convertSupplierWorkbook(file, faoFile);
   const tuResult = bundle.outputs.TU;
   const tumResult = bundle.outputs.TUM;
   if (!tuResult || !tumResult) {

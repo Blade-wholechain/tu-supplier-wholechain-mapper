@@ -5,3 +5,4 @@ dist/
 .env.*
 *.log
 scripts/sample-supplier.xlsx
+scripts/sample-location-supplier.xlsx

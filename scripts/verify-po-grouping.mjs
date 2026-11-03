@@ -9,16 +9,27 @@ const root = join(__dirname, "..");
 // Build a minimal supplier sheet with two POs: one single-row, one multi-row.
 async function buildSampleWorkbook() {
   const wb = new ExcelJS.Workbook();
+  wb.addWorksheet("Cover").addRow(["This sheet should be ignored"]);
   const ws = wb.addWorksheet("TU-TUNA");
 
+  const displayHeaders = [
+    "Month",
+    "Consignee",
+    "Plant",
+    "Invoice no.",
+    "Invoice Quantity (MT)",
+    "PO Number",
+  ];
   const headers = [
+    "Month",
+    "Consignee",
+    "Plant",
     "Invoice_no",
+    "Invoice_Quantity_MT",
     "PO_Number",
     "Lot_no",
     "Fish_Vessel_Name",
     "Carrier_Name",
-    "Plant",
-    "Consignee",
     "QDID_Big_eye",
     "End_catch_day",
     "End_catch_month",
@@ -27,53 +38,115 @@ async function buildSampleWorkbook() {
     "TRANSHIPMENTPERIOD_End",
     "Unload_Start_Date",
     "Unload_Finish_Date",
+    "Uploaded To Wholechain",
+    "Ready For Wholechain Upload",
   ];
 
-  for (let row = 0; row < 5; row += 1) {
+  for (let row = 0; row < 4; row += 1) {
     ws.addRow([]);
   }
 
+  ws.addRow(displayHeaders);
   ws.addRow(headers);
 
-  // Single-row PO
-  ws.addRow([
-    "1100013892",
-    "4101480859",
-    "5/1",
-    "VESSEL-A",
-    "CARRIER-1",
-    "TU",
-    "TU",
-    244,
-    15,
+  const dataRow = (values, ready, uploaded) => [
     "Jan",
-    2026,
-    new Date("2026-01-05"),
-    new Date("2026-01-06"),
-    new Date("2026-01-13"),
-    new Date("2026-01-14"),
-  ]);
+    values.consignee,
+    values.plant,
+    values.invoice,
+    values.quantity,
+    values.po,
+    values.lot,
+    values.vessel,
+    values.carrier,
+    values.quantity,
+    values.day,
+    values.month,
+    values.year,
+    values.transhipStart,
+    values.transhipEnd,
+    values.unloadStart,
+    values.unloadFinish,
+    uploaded,
+    ready,
+  ];
 
-  // Multi-row PO - 3 fishing vessels, same carrier/plant
+  // Single-row PO, ready and not yet uploaded.
+  ws.addRow(
+    dataRow(
+      {
+        consignee: "TU",
+        plant: "TU",
+        invoice: "1100013892",
+        quantity: 244,
+        po: "4101480859",
+        lot: "5/1",
+        vessel: "VESSEL-A",
+        carrier: "CARRIER-1",
+        day: 15,
+        month: "Jan",
+        year: 2026,
+        transhipStart: new Date("2026-01-05"),
+        transhipEnd: new Date("2026-01-06"),
+        unloadStart: new Date("2026-01-13"),
+        unloadFinish: new Date("2026-01-14"),
+      },
+      true,
+      false,
+    ),
+  );
+
+  // Multi-row PO - 3 fishing vessels, same carrier/plant, ready for upload.
   for (let index = 1; index <= 3; index += 1) {
-    ws.addRow([
-      "IOT 02/04/26",
-      "4101557497",
-      `40/5.${index}`,
-      `VESSEL-${index}`,
-      "SPIL NITA",
-      "TUM",
-      "TUM",
-      51.092,
-      20,
-      "May",
-      2026,
-      new Date("2026-05-25"),
-      new Date("2026-05-26"),
-      new Date("2026-05-28"),
-      new Date("2026-05-29"),
-    ]);
+    ws.addRow(
+      dataRow(
+        {
+          consignee: "TUM",
+          plant: "TUM",
+          invoice: "IOT 02/04/26",
+          quantity: 51.092,
+          po: "4101557497",
+          lot: `40/5.${index}`,
+          vessel: `VESSEL-${index}`,
+          carrier: "SPIL NITA",
+          day: 20,
+          month: "May",
+          year: 2026,
+          transhipStart: new Date("2026-05-25"),
+          transhipEnd: new Date("2026-05-26"),
+          unloadStart: new Date("2026-05-28"),
+          unloadFinish: new Date("2026-05-29"),
+        },
+        true,
+        false,
+      ),
+    );
   }
+
+  // Already uploaded, even though it is also marked ready.
+  ws.addRow(
+    dataRow(
+      {
+        consignee: "TU",
+        plant: "TU",
+        invoice: "SKIP-UPLOADED",
+        quantity: 10,
+        po: "999",
+        lot: "1/1",
+        vessel: "SKIP-VESSEL",
+        carrier: "SKIP-CARRIER",
+        day: 1,
+        month: "Jan",
+        year: 2026,
+        transhipStart: new Date("2026-01-02"),
+        transhipEnd: new Date("2026-01-03"),
+        unloadStart: new Date("2026-01-04"),
+        unloadFinish: new Date("2026-01-05"),
+      },
+      true,
+      true,
+    ),
+  );
 
   const buffer = await wb.xlsx.writeBuffer();
   return buffer;
@@ -89,7 +162,8 @@ async function main() {
   const { default: mappingSource } = { default: readFileSync(join(root, "src", "mapping.ts"), "utf8") };
 
   const checks = [
-    ["Supplier header row 6", mappingSource.includes("SUPPLIER_HEADER_ROW_INDEX = 5")],
+    ["Sheet identity headers", mappingSource.includes("SHEET_IDENTITY_COLUMNS")],
+    ["Ready for upload checkbox", mappingSource.includes("isRowReadyForWholechain")],
     ["Transform stage", mappingSource.includes("makeTransformRows")],
     ["ProductInstance-Type column", mappingSource.includes('"ProductInstance-Type"')],
     ["Joint lot generation", mappingSource.includes("generateJointLot")],
