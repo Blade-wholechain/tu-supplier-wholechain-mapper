@@ -1,6 +1,6 @@
 # TU Supplier to Wholechain Mapper
 
-A Netlify-ready web app that converts the Thai Union Big Supplier Sheet into the Wholechain event workbook.
+A static web app that converts the Thai Union Big Supplier Sheet into the Wholechain event workbook. It can be hosted on GitHub Pages or Netlify.
 
 For the full traceability flow (Stage 1 tool output, Wholechain upload, and SAP/CDP Stage 2 integration), see **[TRACEABILITY_OVERVIEW.md](TRACEABILITY_OVERVIEW.md)**.
 
@@ -35,6 +35,18 @@ npm run build
 ```
 
 The production site is generated in `dist/`.
+
+## Deploy To GitHub Pages
+
+The site is published from `main` by `.github/workflows/deploy-pages.yml`. The built files are served from `/tu-supplier-wholechain-mapper/`, which matches this repository name.
+
+1. In the GitHub repository, open **Settings** > **Pages**.
+2. Under **Build and deployment**, set **Source** to **GitHub Actions**.
+3. Push to `main`, or run the **Deploy GitHub Pages** workflow manually.
+
+The site will be at `https://blade-wholechain.github.io/tu-supplier-wholechain-mapper/`.
+
+Local `npm run dev` and Netlify builds stay at the site root. The Pages base path is applied only when `GITHUB_PAGES=true`, which the workflow sets.
 
 ## Deploy To Netlify
 
